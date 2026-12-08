@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import os
 import socket
 import time
 from pathlib import Path
@@ -16,7 +17,8 @@ class StorageDriver:
 
     def _resolve_local_path(self, object_path: str) -> Path:
         settings = get_settings()
-        base_dir = Path(settings.local_upload_dir).resolve()
+        upload_dir = "/tmp/intrasocial_uploads" if os.getenv("VERCEL") else settings.local_upload_dir
+        base_dir = Path(upload_dir).resolve()
         base_dir.mkdir(parents=True, exist_ok=True)
         cleaned = object_path.lstrip("/\\")
         target = (base_dir / cleaned).resolve()

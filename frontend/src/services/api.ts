@@ -24,28 +24,42 @@ function getDeviceName(): string {
 }
 
 function resolveApiBase(): string {
-  const configured = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://localhost:8000/api/v1'
-  if (typeof window === 'undefined') return configured
-  if (configured.startsWith('/')) return configured
-  const host = window.location.hostname
-  if (host && host !== 'localhost' && host !== '127.0.0.1') {
-    return configured.replace('://localhost', `://${host}`).replace('://127.0.0.1', `://${host}`)
+  const configured = import.meta.env.VITE_API_BASE_URL as string | undefined
+  if (configured) {
+    if (typeof window === 'undefined' || configured.startsWith('/')) return configured
+    const host = window.location.hostname
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      return configured.replace('://localhost', `://${host}`).replace('://127.0.0.1', `://${host}`)
+    }
+    return configured
   }
-  return configured
+  if (typeof window !== 'undefined' && !import.meta.env.DEV) {
+    return '/api/v1'
+  }
+  const host = typeof window !== 'undefined' ? window.location.hostname || 'localhost' : 'localhost'
+  return `http://${host}:8000/api/v1`
 }
 
 function resolveWsBase(): string {
-  const configured = (import.meta.env.VITE_WS_BASE_URL as string | undefined) || 'ws://localhost:8000/api/v1'
-  if (typeof window === 'undefined') return configured
-  if (configured.startsWith('/')) {
+  const configured = import.meta.env.VITE_WS_BASE_URL as string | undefined
+  if (configured) {
+    if (typeof window === 'undefined') return configured
+    if (configured.startsWith('/')) {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      return `${proto}//${window.location.host}${configured}`
+    }
+    const host = window.location.hostname
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      return configured.replace('://localhost', `://${host}`).replace('://127.0.0.1', `://${host}`)
+    }
+    return configured
+  }
+  if (typeof window !== 'undefined' && !import.meta.env.DEV) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${proto}//${window.location.host}${configured}`
+    return `${proto}//${window.location.host}/api/v1`
   }
-  const host = window.location.hostname
-  if (host && host !== 'localhost' && host !== '127.0.0.1') {
-    return configured.replace('://localhost', `://${host}`).replace('://127.0.0.1', `://${host}`)
-  }
-  return configured
+  const host = typeof window !== 'undefined' ? window.location.hostname || 'localhost' : 'localhost'
+  return `ws://${host}:8000/api/v1`
 }
 
 export const API_BASE = resolveApiBase()

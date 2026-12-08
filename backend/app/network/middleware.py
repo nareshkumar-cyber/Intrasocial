@@ -1,4 +1,5 @@
 import ipaddress
+import os
 from typing import Callable, List
 
 from fastapi import Request, Response, status
@@ -61,7 +62,11 @@ class PrivateNetworkAccessMiddleware(BaseHTTPMiddleware):
         client_ip = resolve_client_ip(request)
         request.state.resolved_client_ip = client_ip
 
-        if settings.lan_only_access:
+        lan_only = settings.lan_only_access
+        if os.getenv("VERCEL") and os.getenv("LAN_ONLY_ACCESS") is None:
+            lan_only = False
+
+        if lan_only:
             allowed_nets = _parse_networks(settings.allowed_subnets_list)
             if not _ip_in_networks(client_ip, allowed_nets):
                 return JSONResponse(
