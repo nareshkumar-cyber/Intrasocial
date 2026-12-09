@@ -1,8 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Lock, WifiOff } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives'
 import { apiRequest } from '@/services/api'
+import { useAppStore } from '@/stores/useAppStore'
 
 interface GateStatus {
   access_allowed?: boolean
@@ -13,11 +15,16 @@ interface GateStatus {
 
 /**
  * Blocks the whole app when the administrator has pinned access to a network
- * and this device is not on it. The login page stays reachable so the recovery
- * administrator can unlock the network after a hotspot IP change.
+ * and this device is not on it. The login page and a recovery unlock action
+ * stay reachable so the reserved administrator can recover after an IP change.
  */
 export function NetworkGate({ children }: { children: React.ReactNode }) {
   const location = useLocation()
+  const qc = useQueryClient()
+  const accessToken = useAppStore((s) => s.accessToken)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
   const { data, isLoading, isError } = useQuery({
     queryKey: ['network-status'],
     queryFn: () => apiRequest<GateStatus>('/network/status', { skipOrgHeader: true }),
@@ -28,6 +35,24 @@ export function NetworkGate({ children }: { children: React.ReactNode }) {
 
   const onRecoveryPage = location.pathname === '/login'
   const blocked = data?.access_allowed === false && !onRecoveryPage
+
+  const unlockNetwork = async () => {
+    setBusy(true)
+    setMessage(null)
+    try {
+      await apiRequest('/network/lock/disable', { method: 'POST', skipOrgHeader: true })
+      await qc.invalidateQueries({ queryKey: ['network-status'] })
+      await qc.invalidateQueries({ queryKey: ['network-lock'] })
+    } catch (err) {
+      setMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unlock failed. Sign in with the recovery administrator account and try again.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
 
   if (isLoading) {
     return (
@@ -58,7 +83,7 @@ export function NetworkGate({ children }: { children: React.ReactNode }) {
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div className="rounded-lg bg-muted p-3 space-y-1">
-            <p className="text-xs text-muted-foreground">Your current IP</p>
+            <p className="text-xs text-muted-foreground">Your current public IP</p>
             <p className="font-mono font-semibold break-all">{data?.client_ip || 'Unknown'}</p>
             <p className="text-xs text-muted-foreground pt-1">Allowed network</p>
             <p className="font-mono text-xs break-all">
@@ -69,14 +94,32 @@ export function NetworkGate({ children }: { children: React.ReactNode }) {
           </div>
           <p className="text-muted-foreground flex gap-2">
             <WifiOff className="h-4 w-4 shrink-0 mt-0.5" />
-            Connect this device to the host's hotspot or Wi-Fi, then refresh the page.
+            Connect this device to the host's Wi-Fi/hotspot, then refresh the page.
           </p>
-          <Link
-            to="/login"
-            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          >
-            Recovery login
-          </Link>
+
+          {message && <div className="rounded-lg bg-destructive/10 text-destructive p-3">{message}</div>}
+
+          {accessToken ? (
+            <button
+              type="button"
+              onClick={unlockNetwork}
+              disabled={busy}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            >
+              {busy ? 'Unlocking...' : 'Unlock network (recovery admin)'}
+            </button>
+          ) : (
+            <Link
+              to="/login"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              Recovery login
+            </Link>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Unlocking requires the reserved recovery administrator account. After unlocking, open the Network
+            page and lock again from the correct Wi-Fi.
+          </p>
         </CardContent>
       </Card>
     </div>

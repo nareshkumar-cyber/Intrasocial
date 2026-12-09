@@ -331,11 +331,14 @@ export function NetworkAccessPage() {
             )}
             <div className="min-w-0">
               <p className="text-xs text-muted-foreground">
-                {isPublicMode ? 'Your Network IP (shared by hotspot devices)' : 'Host LAN / Hotspot IP'}
+                {isPublicMode ? 'Public IP of your network (seen by the server)' : 'Host LAN / Hotspot IP'}
               </p>
               <p className="text-lg font-bold font-mono truncate">{connectedAddress || 'Not detected'}</p>
-              {isPublicMode && publicHost && (
-                <p className="text-xs text-muted-foreground truncate">Site: {publicHost}</p>
+              {isPublicMode && (
+                <p className="text-xs text-muted-foreground leading-snug">
+                  Your ipconfig address (e.g. 10.65.238.160) is private. The cloud server can only see this
+                  public IP, and every device on the same Wi-Fi shares it.
+                </p>
               )}
             </div>
           </CardContent>
@@ -397,12 +400,13 @@ export function NetworkAccessPage() {
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              When ON, only devices using your current network IP can open the platform. Everyone else is
-              blocked, even if they know the link. Devices on your hotspot share this IP.
+              When ON, only devices using the public IP seen by the platform can open it. Devices on the same
+              hotspot usually share this public IP; the cloud site cannot see their different private Wi-Fi IPs.
+              Everyone connecting from another public IP is blocked, even if they know the link.
             </p>
             <div className="grid sm:grid-cols-2 gap-3">
               <div className="rounded-lg bg-muted p-3 min-w-0">
-                <p className="text-xs text-muted-foreground">Your current network IP</p>
+                <p className="text-xs text-muted-foreground">Current public IP seen by the platform</p>
                 <p className="font-mono font-semibold truncate">
                   {lockStatus?.client_ip || netStatus?.client_ip || 'Detecting...'}
                 </p>
@@ -456,8 +460,9 @@ export function NetworkAccessPage() {
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              Tip: click “Lock to my current IP” while this laptop is connected to the hotspot. If the
-              hotspot IP changes, sign in with the recovery admin account, unlock, then lock again.
+              Click “Lock to my current IP” while this laptop is connected to the hotspot. This allows the
+              hotspot's public IP, not the laptop's private Wi-Fi address. If the public IP changes, use the
+              recovery admin account to unlock and lock again.
             </p>
           </CardContent>
         </Card>
