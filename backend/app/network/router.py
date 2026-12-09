@@ -1,3 +1,4 @@
+import ipaddress
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID
@@ -10,8 +11,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import AuthenticatedUser, get_current_user, get_rls_db_session
 from app.auth.fixer import is_fixer_email
 from app.core.config import get_settings
-from app.database.models import AuthorizedDevice, OrganizationMember, Role, UserProfile, UserSession
+from app.database.models import (
+    AuthorizedDevice,
+    NetworkAccessPolicy,
+    OrganizationMember,
+    Role,
+    UserProfile,
+    UserSession,
+)
 from app.messaging.hub import realtime_hub
+from app.network.access import (
+    get_cached_policy,
+    normalize_network,
+    policy_allows,
+    set_policy,
+)
 from app.network.detector import network_detector, resolve_public_origin
 from app.security.audit import record_audit_log
 
@@ -47,17 +61,34 @@ async def require_network_admin(
     return user
 
 
+async def _with_access_lock(info: Dict[str, Any], client_ip: Optional[str]) -> Dict[str, Any]:
+    policy = await get_cached_policy()
+    enabled = bool(policy and policy.get("enabled"))
+    allowed = policy_allows(policy, client_ip or "")
+    info["client_ip"] = client_ip
+    info["access_allowed"] = allowed
+    info["network_lock"] = {
+        "enabled": enabled,
+        # Do not reveal the host's public IP to devices that are blocked.
+        "allowed_networks": list(policy.get("allowed_networks") or []) if (enabled and allowed and policy) else [],
+    }
+    if enabled and not allowed:
+        info["access_message"] = "This device is not on the host network."
+    return info
+
+
 @router.get("/status")
 async def get_network_status(request: Request) -> Dict[str, Any]:
     """Return current LAN/hotspot IPv4 address, platform URLs, and reachability status."""
     client_ip = getattr(request.state, "resolved_client_ip", None) or (
         request.client.host if request.client else None
     )
-    return network_detector.get_status(
+    info = network_detector.get_status(
         force_refresh=False,
         public_origin=resolve_public_origin(request),
         client_ip=client_ip,
     )
+    return await _with_access_lock(info, client_ip)
 
 
 @router.post("/refresh")
@@ -71,9 +102,122 @@ async def refresh_network_status(request: Request) -> Dict[str, Any]:
         public_origin=resolve_public_origin(request),
         client_ip=client_ip,
     )
+    info = await _with_access_lock(info, client_ip)
     if info.get("ip_changed"):
         await realtime_hub.broadcast_to_all({"type": "network.ip_changed", "network": info})
     return info
+
+
+class NetworkLockAllowIn(BaseModel):
+    network: str = Field(min_length=3, max_length=80)
+
+
+@router.get("/lock")
+async def get_network_lock(
+    request: Request,
+    admin: AuthenticatedUser = Depends(require_network_admin),
+    db: AsyncSession = Depends(get_rls_db_session),
+) -> Dict[str, Any]:
+    """Show the current IP lock state and the caller's observed public IP."""
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    row = await db.get(NetworkAccessPolicy, 1)
+    return {
+        "enabled": bool(row.enabled) if row else False,
+        "allowed_networks": list(row.allowed_networks or []) if row else [],
+        "locked_at": row.locked_at.isoformat() if row and row.locked_at else None,
+        "client_ip": client_ip,
+        "suggested_network": normalize_network(client_ip or ""),
+    }
+
+
+@router.post("/lock/enable")
+async def enable_network_lock(
+    request: Request,
+    admin: AuthenticatedUser = Depends(require_network_admin),
+    db: AsyncSession = Depends(get_rls_db_session),
+) -> Dict[str, Any]:
+    """Pin access to the caller's current public IP (the hotspot's shared IP)."""
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    network = normalize_network(client_ip or "")
+    if not network:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not determine the current public IP. Refresh the network and try again.",
+        )
+    await set_policy(db, enabled=True, networks=[network], user_id=admin.user_id)
+    await db.commit()
+    await record_audit_log(
+        db,
+        action="network.lock_enabled",
+        actor_user_id=admin.user_id,
+        target_type="network_access_policy",
+        metadata={"network": network, "client_ip": client_ip},
+        ip_address=client_ip,
+    )
+    await db.commit()
+    return {
+        "enabled": True,
+        "allowed_networks": [network],
+        "client_ip": client_ip,
+        "message": f"Locked to {network}. Only devices on this network can use the platform.",
+    }
+
+
+@router.post("/lock/disable")
+async def disable_network_lock(
+    request: Request,
+    admin: AuthenticatedUser = Depends(require_network_admin),
+    db: AsyncSession = Depends(get_rls_db_session),
+) -> Dict[str, Any]:
+    """Remove the IP lock so any network can access the platform again."""
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    row = await db.get(NetworkAccessPolicy, 1)
+    networks = list(row.allowed_networks or []) if row else []
+    await set_policy(db, enabled=False, networks=networks, user_id=admin.user_id)
+    await db.commit()
+    await record_audit_log(
+        db,
+        action="network.lock_disabled",
+        actor_user_id=admin.user_id,
+        target_type="network_access_policy",
+        metadata={"previous_networks": networks},
+        ip_address=client_ip,
+    )
+    await db.commit()
+    return {"enabled": False, "allowed_networks": networks, "client_ip": client_ip, "message": "Network lock removed."}
+
+
+@router.post("/lock/allow")
+async def allow_network_lock(
+    payload: NetworkLockAllowIn,
+    request: Request,
+    admin: AuthenticatedUser = Depends(require_network_admin),
+    db: AsyncSession = Depends(get_rls_db_session),
+) -> Dict[str, Any]:
+    """Add an extra allowed IP/CIDR (for example a second phone on the hotspot)."""
+    try:
+        network = str(ipaddress.ip_network(payload.network.strip(), strict=False))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter a valid IP address or CIDR block.",
+        )
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    row = await db.get(NetworkAccessPolicy, 1)
+    networks = list(row.allowed_networks or []) if row else []
+    if network not in networks:
+        networks.append(network)
+    await set_policy(db, enabled=True, networks=networks, user_id=admin.user_id)
+    await db.commit()
+    return {"enabled": True, "allowed_networks": networks, "client_ip": client_ip, "message": f"Added {network}."}
 
 
 @router.get("/presence")
@@ -248,13 +392,17 @@ async def get_network_admin_dashboard(
             }
         )
 
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    network_info = network_detector.get_status(
+        force_refresh=False,
+        public_origin=resolve_public_origin(request),
+        client_ip=client_ip,
+    )
+
     return {
-        "network": network_detector.get_status(
-            force_refresh=False,
-            public_origin=resolve_public_origin(request),
-            client_ip=getattr(request.state, "resolved_client_ip", None)
-            or (request.client.host if request.client else None),
-        ),
+        "network": await _with_access_lock(network_info, client_ip),
         "connected_users_count": len(online_user_ids),
         "total_registered_members": len(profiles),
         "total_registered_devices": len(devices_list),

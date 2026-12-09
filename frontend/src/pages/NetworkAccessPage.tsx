@@ -8,12 +8,14 @@ import {
   Copy,
   Download,
   KeyRound,
+  Lock,
   QrCode,
   RefreshCw,
   Server,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Unlock,
   UserCheck,
   Users,
   UserX,
@@ -31,6 +33,9 @@ interface NetworkStatus {
   join_url?: string | null
   join_token_required?: boolean
   client_ip?: string | null
+  access_allowed?: boolean
+  access_message?: string | null
+  network_lock?: { enabled: boolean; allowed_networks: string[] }
   interfaces: string[]
   frontend_port: number
   backend_port: number
@@ -50,6 +55,15 @@ interface NetworkStatus {
   }
   client_isolation_warning: string | null
   last_checked_at: string
+}
+
+interface NetworkLockStatus {
+  enabled: boolean
+  allowed_networks: string[]
+  locked_at?: string | null
+  client_ip: string | null
+  suggested_network: string | null
+  message?: string
 }
 
 interface AdminDashboardData {
@@ -137,6 +151,45 @@ export function NetworkAccessPage() {
       apiRequest<{ enabled: boolean; email: string | null }>('/auth/fixer/status', { skipOrgHeader: true }),
     enabled: isNetworkAdmin,
     staleTime: 5 * 60_000,
+  })
+
+  const { data: lockStatus } = useQuery({
+    queryKey: ['network-lock'],
+    queryFn: () => apiRequest<NetworkLockStatus>('/network/lock', { skipOrgHeader: true }),
+    enabled: isNetworkAdmin,
+    refetchInterval: 15_000,
+  })
+
+  const [lockFeedback, setLockFeedback] = useState<{ ok: boolean; message: string } | null>(null)
+
+  const lockEnable = useMutation({
+    mutationFn: () =>
+      apiRequest<NetworkLockStatus & { message: string }>('/network/lock/enable', {
+        method: 'POST',
+        skipOrgHeader: true,
+      }),
+    onSuccess: (res) => {
+      setLockFeedback({ ok: true, message: res.message })
+      qc.invalidateQueries({ queryKey: ['network-lock'] })
+      qc.invalidateQueries({ queryKey: ['network-status'] })
+    },
+    onError: (err) =>
+      setLockFeedback({ ok: false, message: err instanceof Error ? err.message : 'Could not lock the network.' }),
+  })
+
+  const lockDisable = useMutation({
+    mutationFn: () =>
+      apiRequest<NetworkLockStatus & { message: string }>('/network/lock/disable', {
+        method: 'POST',
+        skipOrgHeader: true,
+      }),
+    onSuccess: (res) => {
+      setLockFeedback({ ok: true, message: res.message })
+      qc.invalidateQueries({ queryKey: ['network-lock'] })
+      qc.invalidateQueries({ queryKey: ['network-status'] })
+    },
+    onError: (err) =>
+      setLockFeedback({ ok: false, message: err instanceof Error ? err.message : 'Could not unlock the network.' }),
   })
 
   const refreshMutation = useMutation({
@@ -237,8 +290,12 @@ export function NetworkAccessPage() {
       return null
     }
   })()
-  const connectedAddress = netStatus?.host_ip || publicHost || netStatus?.client_ip || null
   const isPublicMode = netStatus?.mode === 'public'
+  const connectedAddress = isPublicMode
+    ? netStatus?.client_ip || netStatus?.host_ip || publicHost || null
+    : netStatus?.host_ip || publicHost || netStatus?.client_ip || null
+  const lockOn = Boolean(lockStatus?.enabled || netStatus?.network_lock?.enabled)
+  const allowedNetworks = lockStatus?.allowed_networks || netStatus?.network_lock?.allowed_networks || []
 
   return (
     <div className="space-y-6">
@@ -274,11 +331,11 @@ export function NetworkAccessPage() {
             )}
             <div className="min-w-0">
               <p className="text-xs text-muted-foreground">
-                {isPublicMode ? 'Connected Address (Public Host)' : 'Host LAN / Hotspot IP'}
+                {isPublicMode ? 'Your Network IP (shared by hotspot devices)' : 'Host LAN / Hotspot IP'}
               </p>
               <p className="text-lg font-bold font-mono truncate">{connectedAddress || 'Not detected'}</p>
-              {isPublicMode && netStatus?.client_ip && (
-                <p className="text-xs text-muted-foreground truncate">Your IP: {netStatus.client_ip}</p>
+              {isPublicMode && publicHost && (
+                <p className="text-xs text-muted-foreground truncate">Site: {publicHost}</p>
               )}
             </div>
           </CardContent>
@@ -323,6 +380,87 @@ export function NetworkAccessPage() {
             <p className="text-xs text-muted-foreground">{netStatus.client_isolation_warning}</p>
           </div>
         </div>
+      )}
+
+      {isNetworkAdmin && (
+        <Card className={lockOn ? 'border-emerald-500/40' : 'border-amber-500/40'}>
+          <CardHeader>
+            <CardTitle className="text-base flex flex-wrap items-center gap-2">
+              {lockOn ? (
+                <Lock className="h-5 w-5 text-emerald-600" />
+              ) : (
+                <Unlock className="h-5 w-5 text-amber-600" />
+              )}
+              Strict Network Lock
+              <Badge variant={lockOn ? 'default' : 'outline'}>{lockOn ? 'ON' : 'OFF'}</Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              When ON, only devices using your current network IP can open the platform. Everyone else is
+              blocked, even if they know the link. Devices on your hotspot share this IP.
+            </p>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="rounded-lg bg-muted p-3 min-w-0">
+                <p className="text-xs text-muted-foreground">Your current network IP</p>
+                <p className="font-mono font-semibold truncate">
+                  {lockStatus?.client_ip || netStatus?.client_ip || 'Detecting...'}
+                </p>
+              </div>
+              <div className="rounded-lg bg-muted p-3 min-w-0">
+                <p className="text-xs text-muted-foreground">Allowed network(s)</p>
+                <p className="font-mono text-sm break-all">
+                  {allowedNetworks.length ? allowedNetworks.join(', ') : 'Not locked yet'}
+                </p>
+              </div>
+            </div>
+
+            {lockOn && netStatus?.access_allowed === false && (
+              <div className="rounded-lg bg-destructive/10 text-destructive p-3 text-sm">
+                Your current IP is not allowed. Open the login page and use the recovery admin account to
+                unlock the network.
+              </div>
+            )}
+            {lockFeedback && (
+              <div
+                className={`rounded-lg p-3 text-sm ${
+                  lockFeedback.ok
+                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-destructive/10 text-destructive'
+                }`}
+              >
+                {lockFeedback.message}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              {!lockOn ? (
+                <Button
+                  onClick={() => lockEnable.mutate()}
+                  disabled={lockEnable.isPending}
+                  className="gap-2"
+                >
+                  <Lock className="h-4 w-4" />
+                  {lockEnable.isPending ? 'Locking...' : 'Lock to my current IP'}
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => lockDisable.mutate()}
+                  disabled={lockDisable.isPending}
+                  variant="outline"
+                  className="gap-2"
+                >
+                  <Unlock className="h-4 w-4" />
+                  {lockDisable.isPending ? 'Unlocking...' : 'Unlock network'}
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Tip: click “Lock to my current IP” while this laptop is connected to the hotspot. If the
+              hotspot IP changes, sign in with the recovery admin account, unlock, then lock again.
+            </p>
+          </CardContent>
+        </Card>
       )}
 
       {/* QR Code & Instructions */}

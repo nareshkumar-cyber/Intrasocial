@@ -183,6 +183,21 @@ class OrganizationSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class NetworkAccessPolicy(Base):
+    """Singleton row that pins API access to the host's current network IP."""
+
+    __tablename__ = "network_access_policy"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    allowed_networks: Mapped[List[str]] = mapped_column(StringArrayType, default=list, nullable=False)
+    locked_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class UserSession(Base):
     __tablename__ = "user_sessions"
 

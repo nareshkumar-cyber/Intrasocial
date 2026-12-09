@@ -88,6 +88,8 @@ export function FeedPage({ mode = 'latest' }: { mode?: 'latest' | 'popular' | 'b
     queryKey: ['feed', activeOrgId, feedType],
     queryFn: () => apiRequest<PostItem[]>(`/social/feed?feed_type=${feedType}`),
     enabled: Boolean(activeOrgId),
+    // Poll so posts from other members on the network appear without a refresh.
+    refetchInterval: 10_000,
   })
 
   const { data: presence } = useQuery({

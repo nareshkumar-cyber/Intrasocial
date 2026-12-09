@@ -27,6 +27,7 @@ export function MessagesPage() {
     queryKey: ['conversations', activeOrgId],
     queryFn: () => apiRequest<ConversationItem[]>('/messaging/conversations'),
     enabled: Boolean(activeOrgId),
+    refetchInterval: 10_000,
   })
 
   const { data: orgMembers } = useQuery({
@@ -41,6 +42,8 @@ export function MessagesPage() {
     queryKey: ['messages', activeConvId],
     queryFn: () => apiRequest<MessageItem[]>(`/messaging/conversations/${activeConvId}/messages`),
     enabled: Boolean(activeConvId),
+    // WebSocket delivery can miss across serverless instances, so poll too.
+    refetchInterval: 5_000,
   })
 
   useEffect(() => {

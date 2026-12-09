@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from '@/layouts/AppLayout'
+import { NetworkGate } from '@/components/NetworkGate'
 import { supabase } from '@/lib/supabase'
 import { AdminPage } from '@/pages/AdminPage'
 import { AIAssistantPage } from '@/pages/AIAssistantPage'
@@ -65,8 +66,9 @@ export default function App() {
   }, [accessToken, setMe])
 
   return (
-    <Routes>
-      <Route path="/" element={<LandingPage />} />
+    <NetworkGate>
+      <Routes>
+        <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/join" element={<RegisterPage />} />
@@ -103,6 +105,7 @@ export default function App() {
         <Route path="admin" element={<AdminPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+      </Routes>
+    </NetworkGate>
   )
 }

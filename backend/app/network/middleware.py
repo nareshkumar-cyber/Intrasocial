@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.config import get_settings
+from app.network.access import get_cached_policy, policy_allows
 from app.network.detector import network_detector
 
 
@@ -54,6 +55,18 @@ def resolve_client_ip(request: Request) -> str:
     return peer_ip
 
 
+def _is_lock_exempt(path: str) -> bool:
+    """Paths that must stay reachable so an administrator can recover the lock."""
+    clean = path.rstrip("/")
+    return (
+        clean.endswith("/health")
+        or clean.endswith("/network/status")
+        or "/network/lock" in clean
+        or clean.endswith("/auth/local/login")
+        or "/auth/fixer" in clean
+    )
+
+
 class PrivateNetworkAccessMiddleware(BaseHTTPMiddleware):
     """Restricts API access to approved private LAN / hotspot subnets when LAN_ONLY_ACCESS is enabled."""
 
@@ -61,6 +74,31 @@ class PrivateNetworkAccessMiddleware(BaseHTTPMiddleware):
         settings = get_settings()
         client_ip = resolve_client_ip(request)
         request.state.resolved_client_ip = client_ip
+
+        # Admin-pinned public IP lock (works on cloud hosts such as Vercel).
+        lock_policy = await get_cached_policy()
+        lock_enabled = bool(lock_policy and lock_policy.get("enabled"))
+        lock_allows = policy_allows(lock_policy, client_ip)
+        request.state.network_lock_enabled = lock_enabled
+        request.state.network_access_allowed = lock_allows
+        if (
+            lock_enabled
+            and not lock_allows
+            and request.method != "OPTIONS"
+            and not _is_lock_exempt(request.url.path)
+        ):
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={
+                    "detail": (
+                        f"Access denied for IP '{client_ip}'. This device is not on the "
+                        "host network. Connect to the host hotspot or ask the administrator to unlock."
+                    ),
+                    "code": "network_locked",
+                    "client_ip": client_ip,
+                    "allowed_networks": lock_policy.get("allowed_networks", []),
+                },
+            )
 
         lan_only = settings.lan_only_access
         if os.getenv("VERCEL") and os.getenv("LAN_ONLY_ACCESS") is None:
