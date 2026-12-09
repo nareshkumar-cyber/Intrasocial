@@ -85,6 +85,22 @@ class LocalLoginIn(BaseModel):
     device_label: str = Field(default="LAN Browser", max_length=200)
 
 
+class FixerPasswordResetIn(BaseModel):
+    """Payload for the reserved recovery administrator to reset a member password."""
+
+    email: str = Field(min_length=4, max_length=320)
+    new_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    unlock: bool = True
+
+
+class QuickJoinIn(BaseModel):
+    """Username-only community join used by the QR/link invite flow."""
+
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+    invite_token: Optional[str] = Field(default=None, max_length=200)
+    device_label: str = Field(default="QR Join", max_length=200)
+
+
 class LocalAuthOut(BaseModel):
     access_token: Optional[str] = None
     token_type: str = "bearer"

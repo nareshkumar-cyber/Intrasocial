@@ -6,8 +6,10 @@ from uuid import UUID
 from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.fixer import is_fixer_email
 from app.core.config import get_settings
 from app.core.security import enforce_rate_limit, jwt_verifier
 from app.database.models import (
@@ -85,16 +87,32 @@ async def get_current_user(
     email = str(claims.get("email") or "")
 
     if profile is None:
-        meta = claims.get("user_metadata") or {}
-        full_name = str(meta.get("full_name") or meta.get("name") or email.split("@")[0] or "User")
-        profile = UserProfile(
-            id=user_id,
-            email=email or f"{user_id}@unknown.local",
-            full_name=full_name,
-            last_login_at=datetime.now(timezone.utc),
-        )
-        db.add(profile)
-        await db.flush()
+        if is_fixer_email(email):
+            # Serverless instances keep separate ephemeral databases, so a token
+            # minted by one instance may reach another before it provisions the
+            # recovery account. Provision it on demand and adopt its stable id.
+            from app.auth.fixer import ensure_fixer_account
+
+            profile = await ensure_fixer_account(db)
+            if profile is None:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="The reserved recovery administrator is disabled on this server.",
+                )
+            user_id = profile.id
+            await apply_rls_context(db, str(user_id), claims)
+            await db.flush()
+        else:
+            meta = claims.get("user_metadata") or {}
+            full_name = str(meta.get("full_name") or meta.get("name") or email.split("@")[0] or "User")
+            profile = UserProfile(
+                id=user_id,
+                email=email or f"{user_id}@unknown.local",
+                full_name=full_name,
+                last_login_at=datetime.now(timezone.utc),
+            )
+            db.add(profile)
+            await db.flush()
     else:
         if profile.account_status != "active":
             raise HTTPException(
@@ -123,14 +141,18 @@ async def get_current_user(
 
     if x_device_id:
         clean_dev_id = x_device_id.strip()[:128]
-        dev = (
-            await db.execute(
-                select(AuthorizedDevice).where(
-                    AuthorizedDevice.user_id == user_id,
-                    AuthorizedDevice.device_identifier == clean_dev_id,
+
+        async def _load_device():
+            return (
+                await db.execute(
+                    select(AuthorizedDevice).where(
+                        AuthorizedDevice.user_id == user_id,
+                        AuthorizedDevice.device_identifier == clean_dev_id,
+                    )
                 )
-            )
-        ).scalar_one_or_none()
+            ).scalar_one_or_none()
+
+        dev = await _load_device()
         ua = request.headers.get("user-agent", "")[:500]
         dev_type = "mobile" if "Mobile" in ua or "Android" in ua or "iPhone" in ua else "desktop"
         if dev is None:
@@ -149,31 +171,37 @@ async def get_current_user(
                 status=initial_status,
                 approved_at=datetime.now(timezone.utc) if initial_status == "approved" else None,
             )
-            db.add(dev)
-            await db.flush()
-        else:
+            try:
+                # Savepoint keeps the surrounding transaction (and RLS context)
+                # intact when a concurrent request inserts the same device first.
+                async with db.begin_nested():
+                    db.add(dev)
+            except IntegrityError:
+                dev = await _load_device()
+
+        if dev is not None:
             dev.last_seen_at = datetime.now(timezone.utc)
             dev.last_ip_address = resolved_ip
             if ua:
                 dev.user_agent = ua
 
-        if dev.status in ("blocked", "revoked"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"This device has been {dev.status} by the Network Administrator.",
-            )
-        # Allow device status check & registration endpoints even while pending, block protected actions if require_device_approval
-        if (
-            dev.status == "pending"
-            and settings.require_device_approval
-            and not request.url.path.endswith("/network/devices/register")
-            and not request.url.path.endswith("/auth/me")
-        ):
-            await db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This device is pending Network Administrator approval.",
-            )
+            if dev.status in ("blocked", "revoked"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"This device has been {dev.status} by the Network Administrator.",
+                )
+            # Allow device status check & registration endpoints even while pending, block protected actions if require_device_approval
+            if (
+                dev.status == "pending"
+                and settings.require_device_approval
+                and not request.url.path.endswith("/network/devices/register")
+                and not request.url.path.endswith("/auth/me")
+            ):
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This device is pending Network Administrator approval.",
+                )
 
     return AuthenticatedUser(user_id=user_id, email=profile.email, claims=claims, profile=profile)
 

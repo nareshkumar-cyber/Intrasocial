@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -21,13 +21,29 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [resetSent, setResetSent] = useState(false)
   const [authMode, setAuthMode] = useState<'local' | 'supabase'>('local')
+  const [fixer, setFixer] = useState<{ enabled: boolean; email: string | null } | null>(null)
   const navigate = useNavigate()
   const { setSession, setMe } = useAppStore()
+
+  useEffect(() => {
+    let cancelled = false
+    apiRequest<{ enabled: boolean; email: string | null }>('/auth/fixer/status', { skipOrgHeader: true })
+      .then((res) => {
+        if (!cancelled) setFixer(res)
+      })
+      .catch(() => {
+        /* Recovery metadata is optional; ignore failures. */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const {
     register,
     handleSubmit,
     getValues,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<LoginForm>({ resolver: zodResolver(loginSchema) })
 
@@ -65,9 +81,25 @@ export function LoginPage() {
         setSession(res.access_token)
       }
 
-      const me = await apiRequest<{ profile: UserProfile; memberships: MembershipSummary[] }>('/auth/me', {
-        skipOrgHeader: true,
-      })
+      // /auth/me can transiently fail right after login (for example when the
+      // request lands on a fresh serverless instance). Retry briefly instead of
+      // showing a scary error even though authentication succeeded.
+      let me: { profile: UserProfile; memberships: MembershipSummary[] } | null = null
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          me = await apiRequest<{ profile: UserProfile; memberships: MembershipSummary[] }>('/auth/me', {
+            skipOrgHeader: true,
+          })
+          break
+        } catch (err) {
+          if (attempt === 2) throw err
+          await new Promise((resolve) => setTimeout(resolve, 400))
+        }
+      }
+      if (!me) {
+        navigate('/app')
+        return
+      }
       setMe(me.profile, me.memberships)
       if (me.memberships.length === 0) {
         navigate('/onboarding')
@@ -82,8 +114,14 @@ export function LoginPage() {
   const handlePasswordReset = async () => {
     setError(null)
     const email = getValues('email')
-    if (!email || !supabase) {
-      setError('Enter your email above (and ensure Supabase Auth is configured) to request a password reset.')
+    if (authMode === 'local' || !supabase) {
+      setError(
+        'Local passwords are reset by an administrator. Sign in as the recovery administrator (see Administrator recovery below) and open Network & QR → Administrator recovery.',
+      )
+      return
+    }
+    if (!email) {
+      setError('Enter your email above to request a password reset.')
       return
     }
     const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email)
@@ -158,6 +196,25 @@ export function LoginPage() {
               Create an account
             </Link>
           </div>
+
+          {fixer?.enabled && fixer.email && (
+            <div className="rounded-lg border border-dashed p-3 text-xs space-y-1.5">
+              <p className="font-medium text-foreground">Administrator recovery</p>
+              <p className="text-muted-foreground">
+                Reserved recovery account:{' '}
+                <span className="font-mono text-foreground">{fixer.email}</span>. Sign in with it, then open{' '}
+                <strong className="text-foreground">Network &amp; QR → Administrator recovery</strong> to reset a
+                member password or restore a locked-out admin.
+              </p>
+              <button
+                type="button"
+                className="text-primary hover:underline font-medium"
+                onClick={() => setValue('email', fixer.email ?? '')}
+              >
+                Use recovery email
+              </button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

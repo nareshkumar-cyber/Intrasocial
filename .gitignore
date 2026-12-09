@@ -29,3 +29,6 @@ backend/uploads/*
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Vercel CLI link state
+.vercel/

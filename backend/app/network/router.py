@@ -8,10 +8,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import AuthenticatedUser, get_current_user, get_rls_db_session
+from app.auth.fixer import is_fixer_email
 from app.core.config import get_settings
 from app.database.models import AuthorizedDevice, OrganizationMember, Role, UserProfile, UserSession
 from app.messaging.hub import realtime_hub
-from app.network.detector import network_detector
+from app.network.detector import network_detector, resolve_public_origin
 from app.security.audit import record_audit_log
 
 router = APIRouter(prefix="/network", tags=["network"])
@@ -47,15 +48,29 @@ async def require_network_admin(
 
 
 @router.get("/status")
-async def get_network_status() -> Dict[str, Any]:
+async def get_network_status(request: Request) -> Dict[str, Any]:
     """Return current LAN/hotspot IPv4 address, platform URLs, and reachability status."""
-    return network_detector.get_status(force_refresh=False)
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    return network_detector.get_status(
+        force_refresh=False,
+        public_origin=resolve_public_origin(request),
+        client_ip=client_ip,
+    )
 
 
 @router.post("/refresh")
-async def refresh_network_status() -> Dict[str, Any]:
+async def refresh_network_status(request: Request) -> Dict[str, Any]:
     """Force re-detection of LAN/hotspot IPv4 interfaces and notify connected clients if IP changed."""
-    info = network_detector.get_status(force_refresh=True)
+    client_ip = getattr(request.state, "resolved_client_ip", None) or (
+        request.client.host if request.client else None
+    )
+    info = network_detector.get_status(
+        force_refresh=True,
+        public_origin=resolve_public_origin(request),
+        client_ip=client_ip,
+    )
     if info.get("ip_changed"):
         await realtime_hub.broadcast_to_all({"type": "network.ip_changed", "network": info})
     return info
@@ -127,6 +142,7 @@ async def get_member_presence(
 
 @router.get("/admin/dashboard")
 async def get_network_admin_dashboard(
+    request: Request,
     admin: AuthenticatedUser = Depends(require_network_admin),
     db: AsyncSession = Depends(get_rls_db_session),
 ) -> Dict[str, Any]:
@@ -233,7 +249,12 @@ async def get_network_admin_dashboard(
         )
 
     return {
-        "network": network_detector.get_status(force_refresh=False),
+        "network": network_detector.get_status(
+            force_refresh=False,
+            public_origin=resolve_public_origin(request),
+            client_ip=getattr(request.state, "resolved_client_ip", None)
+            or (request.client.host if request.client else None),
+        ),
         "connected_users_count": len(online_user_ids),
         "total_registered_members": len(profiles),
         "total_registered_devices": len(devices_list),
@@ -383,6 +404,11 @@ async def reject_member(
     target = (await db.execute(select(UserProfile).where(UserProfile.id == user_id))).scalar_one_or_none()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if is_fixer_email(target.email):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reserved recovery administrator cannot be rejected.",
+        )
 
     target.lan_role = "blocked_member"
     target.account_status = "rejected"
@@ -410,6 +436,11 @@ async def block_member(
     target = (await db.execute(select(UserProfile).where(UserProfile.id == user_id))).scalar_one_or_none()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if is_fixer_email(target.email):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reserved recovery administrator cannot be blocked.",
+        )
 
     target.lan_role = "blocked_member"
     target.account_status = "blocked"
@@ -443,6 +474,11 @@ async def remove_member(
     target = (await db.execute(select(UserProfile).where(UserProfile.id == user_id))).scalar_one_or_none()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if is_fixer_email(target.email):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reserved recovery administrator cannot be removed.",
+        )
 
     await db.execute(delete(UserSession).where(UserSession.user_id == user_id))
     await db.execute(delete(OrganizationMember).where(OrganizationMember.user_id == user_id))

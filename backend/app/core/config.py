@@ -64,9 +64,28 @@ class Settings(BaseSettings):
     local_jwt_secret: str = ""
     local_token_expiry_minutes: int = 720
     auto_approve_members: bool = False
+    # Allow the very first registration to become the organization admin. On a
+    # public serverless deployment the reserved recovery administrator already
+    # exists, so this must stay False to prevent anyone from self-promoting.
+    allow_first_user_admin: bool = True
     require_device_approval: bool = False
     auto_approve_devices: bool = False
     strict_hotspot_subnet: bool = False
+
+    # Public URL of this deployment (e.g. https://intrasocial-deploy.vercel.app).
+    # Used to build the join link/QR when the backend runs in the cloud and cannot
+    # detect a local LAN IP. Leave blank to derive it from the request origin.
+    public_app_url: str = ""
+    # Bind Supabase-style RLS context on Postgres. Neon/plain Postgres keeps this
+    # off because it has no `authenticated` role or RLS policies.
+    rls_enabled: bool = False
+
+    # Username-only "scan to join" flow for the community QR code.
+    quick_join_enabled: bool = True
+    # Optional invite token embedded in the QR/join link. When set, quick join
+    # requires it so only people who received the invite can join.
+    quick_join_token: str = ""
+    quick_join_email_domain: str = "guest.local"
 
     # Malware scanning
     clamav_enabled: bool = False
@@ -78,6 +97,25 @@ class Settings(BaseSettings):
     rate_limit_auth: int = 10
     rate_limit_ws_messages: int = 30
     internal_service_secret: str = ""
+
+    # Reserved recovery ("fixer") administrator.
+    # This account is seeded at startup and can reset any member's password so a
+    # locked-out administrator can always be recovered. Override the credentials
+    # with FIXER_ADMIN_EMAIL / FIXER_ADMIN_PASSWORD and disable with
+    # FIXER_ADMIN_ENABLED=false. Never leave the default password on a public site.
+    fixer_admin_enabled: bool = True
+    fixer_admin_email: str = "admin@gmail.com"
+    fixer_admin_password: str = "admin123"
+    fixer_admin_full_name: str = "Recovery Administrator"
+    # When true the configured password is re-applied on every startup (pinned
+    # recovery credential). Set to false to allow rotating it after first boot.
+    fixer_admin_pin_password: bool = True
+
+    # Automatically place administrators in a shared default workspace so they
+    # are never forced through the "Register an Organization" onboarding screen.
+    auto_default_workspace: bool = True
+    default_workspace_name: str = "IntraSocial Workspace"
+    default_workspace_slug: str = "intrasocial"
 
     # AI Engine
     ai_engine_url: str = ""

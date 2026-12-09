@@ -3,6 +3,7 @@ import socket
 import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
+from urllib.parse import quote, urlsplit
 
 from app.core.config import get_settings
 
@@ -72,6 +73,41 @@ def check_tcp_port(host: str, port: int, timeout: float = 0.4) -> bool:
         return False
 
 
+def resolve_public_origin(request: Any) -> Optional[str]:
+    """Resolve the public frontend origin for the QR / join link.
+
+    Priority: configured PUBLIC_APP_URL, then the browser Origin header, then
+    forwarded host headers. Loopback origins are ignored so a local admin still
+    gets the real hotspot IP instead of localhost.
+    """
+    settings = get_settings()
+    configured = settings.public_app_url.strip()
+    if configured:
+        return configured.rstrip("/")
+
+    def _clean(value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        value = value.split(",")[0].strip()
+        try:
+            host = urlsplit(value).hostname
+        except ValueError:
+            return None
+        if not host or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            return None
+        return value.rstrip("/")
+
+    origin = _clean(request.headers.get("origin"))
+    if origin:
+        return origin
+
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    if host:
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        return _clean(f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}")
+    return None
+
+
 class NetworkDetector:
     """Tracks the host's active LAN/hotspot IPv4 address, reachability, and IP change events."""
 
@@ -86,7 +122,12 @@ class NetworkDetector:
             with self._lock:
                 self._remote_clients.add(ip_str)
 
-    def get_status(self, force_refresh: bool = False) -> Dict[str, Any]:
+    def get_status(
+        self,
+        force_refresh: bool = False,
+        public_origin: Optional[str] = None,
+        client_ip: Optional[str] = None,
+    ) -> Dict[str, Any]:
         settings = get_settings()
         candidates = discover_ipv4_candidates()
 
@@ -111,8 +152,22 @@ class NetworkDetector:
 
         backend_port = settings.backend_port
         frontend_port = settings.frontend_port
+        public_base = (public_origin or "").strip().rstrip("/") or None
 
-        if host_ip:
+        if public_base:
+            # Cloud deployment (for example Vercel/Neon). The backend cannot see
+            # the visitor's LAN, so the QR must point at the public join page.
+            frontend_url = public_base
+            backend_url = f"{public_base}{settings.api_v1_prefix}"
+            ws_scheme = "wss" if public_base.startswith("https://") else "ws"
+            ws_url = f"{ws_scheme}://{public_base.split('://', 1)[-1]}{settings.api_v1_prefix}"
+            approved_subnet = None
+            backend_reachable = True
+            frontend_reachable = True
+            network_status = "connected"
+            qr_ready = True
+            mode = "public"
+        elif host_ip:
             backend_reachable = check_tcp_port(host_ip, backend_port)
             frontend_reachable = check_tcp_port(host_ip, frontend_port)
             frontend_url = f"http://{host_ip}:{frontend_port}"
@@ -121,6 +176,7 @@ class NetworkDetector:
             approved_subnet = str(ipaddress.ip_network(f"{host_ip}/24", strict=False))
             network_status = "connected" if backend_reachable else "limited"
             qr_ready = True
+            mode = "lan"
         else:
             backend_reachable = False
             frontend_reachable = False
@@ -130,24 +186,32 @@ class NetworkDetector:
             approved_subnet = None
             network_status = "disconnected"
             qr_ready = False
+            mode = "offline"
+
+        join_url: Optional[str] = None
+        if frontend_url and settings.quick_join_enabled:
+            join_url = f"{frontend_url.rstrip('/')}/join"
+            token = settings.quick_join_token.strip()
+            if token:
+                join_url += f"?invite={quote(token)}"
 
         isolation_warning: Optional[str] = None
-        if not host_ip:
+        if mode == "offline":
             isolation_warning = (
                 "No active Wi-Fi or mobile hotspot IPv4 interface detected. "
                 "Connect this host laptop to your mobile hotspot or private LAN and click Refresh Network."
             )
-        elif not backend_reachable:
+        elif mode == "lan" and not backend_reachable:
             isolation_warning = (
                 f"Backend port {backend_port} is not reachable on {host_ip}. "
                 "Ensure the server is bound to 0.0.0.0 and Windows Firewall allows inbound TCP traffic on private networks."
             )
-        elif not frontend_reachable:
+        elif mode == "lan" and not frontend_reachable:
             isolation_warning = (
                 f"Frontend port {frontend_port} did not respond on {host_ip}. "
                 "Start the frontend dev server (--host 0.0.0.0) or Docker frontend container."
             )
-        elif remote_count == 0:
+        elif mode == "lan" and remote_count == 0:
             isolation_warning = (
                 "No remote LAN devices have connected yet. If phones on the same hotspot cannot load the QR URL, "
                 "check that AP/Client Isolation is disabled on the hotspot and Windows Firewall allows Private network ports "
@@ -156,6 +220,11 @@ class NetworkDetector:
 
         return {
             "host_ip": host_ip,
+            "mode": mode,
+            "public_url": public_base,
+            "join_url": join_url,
+            "join_token_required": bool(settings.quick_join_token.strip()),
+            "client_ip": client_ip,
             "interfaces": candidates,
             "frontend_port": frontend_port,
             "backend_port": backend_port,

@@ -85,6 +85,9 @@ async def client(db_session_factory, monkeypatch):
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.setenv("JWT_AUDIENCE", "authenticated")
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    # Keep auth-flow tests deterministic regardless of the developer's local .env.
+    monkeypatch.setenv("AUTO_APPROVE_MEMBERS", "false")
+    monkeypatch.setenv("ALLOW_FIRST_USER_ADMIN", "true")
     get_settings.cache_clear()
 
     async def _override_db():

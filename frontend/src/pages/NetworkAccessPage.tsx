@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  KeyRound,
   QrCode,
   RefreshCw,
   Server,
@@ -19,12 +20,17 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react'
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives'
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui/primitives'
 import { apiRequest } from '@/services/api'
 import { useAppStore } from '@/stores/useAppStore'
 
 interface NetworkStatus {
   host_ip: string | null
+  mode?: 'public' | 'lan' | 'offline'
+  public_url?: string | null
+  join_url?: string | null
+  join_token_required?: boolean
+  client_ip?: string | null
   interfaces: string[]
   frontend_port: number
   backend_port: number
@@ -125,6 +131,14 @@ export function NetworkAccessPage() {
     refetchInterval: 8_000,
   })
 
+  const { data: fixerStatus } = useQuery({
+    queryKey: ['fixer-status'],
+    queryFn: () =>
+      apiRequest<{ enabled: boolean; email: string | null }>('/auth/fixer/status', { skipOrgHeader: true }),
+    enabled: isNetworkAdmin,
+    staleTime: 5 * 60_000,
+  })
+
   const refreshMutation = useMutation({
     mutationFn: () => apiRequest<NetworkStatus>('/network/refresh', { method: 'POST', skipOrgHeader: true }),
     onSuccess: (data) => {
@@ -151,9 +165,53 @@ export function NetworkAccessPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['network-admin-dashboard'] }),
   })
 
+  const [resetEmail, setResetEmail] = useState('')
+  const [resetNewPassword, setResetNewPassword] = useState('')
+  const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; message: string } | null>(null)
+
+  const fixerReset = useMutation({
+    mutationFn: (body: { email: string; new_password?: string }) =>
+      apiRequest<{ status: string; email: string; sessions_revoked: number; used_default_password: boolean }>(
+        '/auth/fixer/reset-password',
+        { method: 'POST', skipOrgHeader: true, body: JSON.stringify(body) },
+      ),
+    onSuccess: (res) => {
+      setResetFeedback({
+        ok: true,
+        message: `Password updated for ${res.email}. ${res.sessions_revoked} active session(s) revoked${
+          res.used_default_password ? ' and the account was unlocked' : ''
+        }.`,
+      })
+      setResetNewPassword('')
+      qc.invalidateQueries({ queryKey: ['network-admin-dashboard'] })
+    },
+    onError: (err) => {
+      setResetFeedback({ ok: false, message: err instanceof Error ? err.message : 'Password reset failed.' })
+    },
+  })
+
+  const recoverAdmin = useMutation({
+    mutationFn: () =>
+      apiRequest<{ status: string; email: string; sessions_revoked: number }>('/auth/fixer/reset-admin', {
+        method: 'POST',
+        skipOrgHeader: true,
+        body: JSON.stringify({}),
+      }),
+    onSuccess: (res) => {
+      setResetFeedback({
+        ok: true,
+        message: `Administrator ${res.email} restored to the recovery password. ${res.sessions_revoked} session(s) revoked.`,
+      })
+    },
+    onError: (err) => {
+      setResetFeedback({ ok: false, message: err instanceof Error ? err.message : 'Admin recovery failed.' })
+    },
+  })
+
   const handleCopyLink = async () => {
-    if (!netStatus?.frontend_url) return
-    await navigator.clipboard.writeText(netStatus.frontend_url)
+    const link = netStatus?.join_url || netStatus?.frontend_url
+    if (!link) return
+    await navigator.clipboard.writeText(link)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -164,11 +222,23 @@ export function NetworkAccessPage() {
     const url = canvas.toDataURL('image/png')
     const a = document.createElement('a')
     a.href = url
-    a.download = `intrasocial-qr-${netStatus?.host_ip || 'lan'}.png`
+    a.download = `intrasocial-join-qr-${netStatus?.host_ip || 'invite'}.png`
     a.click()
   }
 
   const isConnected = netStatus?.network_status === 'connected'
+  const joinUrl = netStatus?.join_url || netStatus?.frontend_url || null
+  const publicHost = (() => {
+    const raw = netStatus?.public_url || netStatus?.frontend_url
+    if (!raw) return null
+    try {
+      return new URL(raw).host
+    } catch {
+      return null
+    }
+  })()
+  const connectedAddress = netStatus?.host_ip || publicHost || netStatus?.client_ip || null
+  const isPublicMode = netStatus?.mode === 'public'
 
   return (
     <div className="space-y-6">
@@ -179,7 +249,7 @@ export function NetworkAccessPage() {
             Network Access &amp; Invite Friends
           </h1>
           <p className="text-sm text-muted-foreground">
-            Private LAN &amp; mobile hotspot access. Only devices on the same private network can open this URL, and new members require admin approval.
+            Share the join link or QR code. Friends join with a username only — no email, password or admin approval.
           </p>
         </div>
         <Button
@@ -203,8 +273,13 @@ export function NetworkAccessPage() {
               <WifiOff className="h-8 w-8 text-amber-600 shrink-0" />
             )}
             <div className="min-w-0">
-              <p className="text-xs text-muted-foreground">Host LAN / Hotspot IP</p>
-              <p className="text-lg font-bold font-mono truncate">{netStatus?.host_ip || 'Not detected'}</p>
+              <p className="text-xs text-muted-foreground">
+                {isPublicMode ? 'Connected Address (Public Host)' : 'Host LAN / Hotspot IP'}
+              </p>
+              <p className="text-lg font-bold font-mono truncate">{connectedAddress || 'Not detected'}</p>
+              {isPublicMode && netStatus?.client_ip && (
+                <p className="text-xs text-muted-foreground truncate">Your IP: {netStatus.client_ip}</p>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -257,14 +332,17 @@ export function NetworkAccessPage() {
             <CardTitle className="text-base">Scan to Open IntraSocial on This Hotspot</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col items-center gap-4">
-            {netStatus?.qr_ready && netStatus.frontend_url ? (
+            {netStatus?.qr_ready && joinUrl ? (
               <>
                 <div ref={qrWrapperRef} className="p-4 rounded-xl bg-white border shadow-sm">
-                  <QRCodeCanvas value={netStatus.frontend_url} size={220} level="M" includeMargin />
+                  <QRCodeCanvas value={joinUrl} size={220} level="M" includeMargin />
                 </div>
                 <div className="text-center space-y-1">
-                  <p className="text-xs text-muted-foreground">Current Private LAN URL</p>
-                  <p className="font-mono text-sm font-semibold text-primary break-all">{netStatus.frontend_url}</p>
+                  <p className="text-xs text-muted-foreground">Community Join Link (username only)</p>
+                  <p className="font-mono text-sm font-semibold text-primary break-all">{joinUrl}</p>
+                  {netStatus?.join_token_required && (
+                    <p className="text-xs text-muted-foreground">Invite token required — share this exact link.</p>
+                  )}
                 </div>
                 <div className="flex flex-wrap justify-center gap-2 w-full">
                   <Button onClick={handleDownloadQR} variant="outline" className="gap-2">
@@ -273,16 +351,17 @@ export function NetworkAccessPage() {
                   </Button>
                   <Button onClick={handleCopyLink} className="gap-2">
                     {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                    {copied ? 'Copied!' : 'Copy Invitation Link'}
+                    {copied ? 'Copied!' : 'Copy Join Link'}
                   </Button>
                 </div>
               </>
             ) : (
               <div className="py-10 text-center space-y-2 text-muted-foreground">
                 <WifiOff className="h-10 w-10 mx-auto text-amber-600" />
-                <p className="font-medium text-foreground">No Private LAN / Hotspot IP Available</p>
+                <p className="font-medium text-foreground">Join link unavailable</p>
                 <p className="text-xs max-w-sm">
-                  QR codes never use localhost or 127.0.0.1. Connect your laptop to a mobile hotspot or Wi-Fi network, then click Refresh Network.
+                  Connect this host to a mobile hotspot or Wi-Fi network and click Refresh Network. In the
+                  cloud the public site URL is used automatically.
                 </p>
               </div>
             )}
@@ -298,13 +377,14 @@ export function NetworkAccessPage() {
               <li>Turn on a mobile hotspot on your phone (or connect everyone to the same private Wi-Fi router).</li>
               <li>Connect this host laptop to that hotspot and click <strong className="text-foreground">Refresh Network</strong> if the IP changes.</li>
               <li>Have friends connect their phones or laptops to the <strong className="text-foreground">same hotspot</strong>.</li>
-              <li>Friends scan the QR code (or type the displayed LAN URL in their browser).</li>
-              <li>Friends register an account and wait for you (<strong className="text-foreground">Network Administrator</strong>) to approve their membership below.</li>
+              <li>Friends scan the QR code (or open the copied join link) on their phone or laptop.</li>
+              <li>Friends choose a username and are signed in immediately — no verification or approval step.</li>
             </ol>
             <div className="rounded-md bg-muted p-3 text-xs space-y-1">
-              <p className="font-semibold">Security Guarantee</p>
+              <p className="font-semibold">How it works</p>
               <p className="text-muted-foreground">
-                Scanning the QR code only opens the login page on the private network. Public IP requests are blocked, and unapproved accounts cannot view posts, messages, or files.
+                The QR code opens the <strong className="text-foreground">/join</strong> page. A returning member
+                can enter the same username to sign back in. Nothing else is required.
               </p>
             </div>
           </CardContent>
@@ -486,6 +566,70 @@ export function NetworkAccessPage() {
             </CardContent>
           </Card>
 
+          {/* Administrator recovery (reserved fixer account) */}
+          {fixerStatus?.enabled && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <KeyRound className="h-4 w-4" /> Administrator recovery
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="text-xs text-muted-foreground">
+                  Reserved recovery account{' '}
+                  <span className="font-mono text-foreground">{fixerStatus.email}</span> can reset any member
+                  password or restore a locked-out administrator. A reset revokes the account&apos;s active
+                  sessions and unlocks blocked or pending accounts.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Input
+                    type="email"
+                    placeholder="member@organization.edu"
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                  />
+                  <Input
+                    type="password"
+                    placeholder="New password (optional — uses recovery password)"
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={fixerReset.isPending || resetEmail.trim().length < 4}
+                    onClick={() => {
+                      setResetFeedback(null)
+                      fixerReset.mutate({
+                        email: resetEmail.trim(),
+                        new_password: resetNewPassword ? resetNewPassword : undefined,
+                      })
+                    }}
+                  >
+                    {fixerReset.isPending ? 'Resetting...' : 'Reset password'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={recoverAdmin.isPending}
+                    onClick={() => {
+                      setResetFeedback(null)
+                      recoverAdmin.mutate()
+                    }}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" /> Restore primary admin
+                  </Button>
+                </div>
+                {resetFeedback && (
+                  <p className={`text-xs ${resetFeedback.ok ? 'text-emerald-600' : 'text-destructive'}`}>
+                    {resetFeedback.message}
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
           {/* All Members Management */}
           <Card>
             <CardHeader>
@@ -510,7 +654,8 @@ export function NetworkAccessPage() {
                       </div>
                     </div>
                   </div>
-                  {m.user_id !== profile?.id && (
+                  {m.user_id !== profile?.id &&
+                    m.email?.toLowerCase() !== fixerStatus?.email?.toLowerCase() && (
                     <div className="flex gap-2">
                       {m.account_status !== 'blocked' && (
                         <Button

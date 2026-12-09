@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.admin.router import router as admin_router
 from app.ai.router import router as ai_router
@@ -19,11 +21,15 @@ from app.resources.router import router as resources_router
 from app.search.router import router as search_router
 from app.social.router import router as social_router
 
+logger = logging.getLogger("intrasocial.startup")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    if settings.is_database_configured and settings.database_url.startswith("sqlite"):
+    # Create missing tables for any configured database. `create_all` is
+    # idempotent, so it is safe to run on every cold start (SQLite and Postgres).
+    if settings.is_database_configured:
         from app.database import models as db_models
         from app.database.session import Base, get_engine, get_session_factory
 
@@ -33,6 +39,10 @@ async def lifespan(app: FastAPI):
 
         factory = get_session_factory()
         async with factory() as session:
+            if session.bind is not None and session.bind.dialect.name == "postgresql":
+                # Serialize first-boot seeding across concurrent serverless
+                # instances so duplicate role/permission inserts cannot race.
+                await session.execute(text("SELECT pg_advisory_xact_lock(918273645)"))
             existing_roles = (await session.execute(select(func.count(db_models.Role.id)))).scalar_one()
             if not existing_roles:
                 roles = [
@@ -100,6 +110,24 @@ async def lifespan(app: FastAPI):
                             if p.key in member_keys:
                                 session.add(db_models.RolePermission(role_id=roles_map["member"].id, permission_id=p.id))
                     await session.commit()
+
+    # Provision the reserved recovery administrator so a locked-out admin can
+    # always be restored. Failures are logged instead of aborting startup.
+    if settings.is_database_configured:
+        from app.auth.fixer import ensure_fixer_account
+        from app.database.session import get_session_factory
+
+        try:
+            factory = get_session_factory()
+            async with factory() as session:
+                await ensure_fixer_account(session)
+                await session.commit()
+        except Exception:
+            logger.warning(
+                "Reserved recovery administrator could not be provisioned.",
+                exc_info=True,
+            )
+
     yield
 
 
