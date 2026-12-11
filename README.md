@@ -37,11 +37,11 @@ intrasocial/
    ```
    Edit `.env` and replace `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `INTERNAL_SERVICE_SECRET`, and `LOCAL_JWT_SECRET` with strong generated secrets.
 
-2. **Find your host laptop's Hotspot / Wi-Fi IPv4 address (optional for Docker bridge mode):**
+2. **Find the active Hotspot / Wi-Fi IPv4 address and subnet:**
    ```powershell
-   Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } | Select-Object InterfaceAlias, IPAddress
+   Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } | Select-Object InterfaceAlias, IPAddress, PrefixLength
    ```
-   Set `HOST_LAN_IP=<your-hotspot-ipv4>` in `.env` (for example `192.168.43.120`) so QR codes inside Docker always advertise the host's hotspot IP rather than the Docker bridge IP.
+   Set `HOST_LAN_IP=<your-hotspot-ipv4>` and `HOST_LAN_SUBNET=<network/prefix>` in `.env` (for example `192.168.43.120` and `192.168.43.0/24`). Docker Desktop cannot inspect Windows adapter masks, so these settings keep QR generation and strict subnet access correct after a hotspot change.
 
 3. **Build and start all containers:**
    ```powershell
@@ -86,15 +86,14 @@ intrasocial/
 
 ## Windows Firewall Configuration (PowerShell as Administrator)
 
-Allow inbound TCP traffic on **Private** networks only (never Public) for the Frontend (`3000` Docker / `5173` Vite dev) and Backend (`8000`):
+Allow inbound TCP traffic on **Private** networks only (never Public) for the Frontend (`3000` Docker / `5173` Vite dev). The backend stays internal to Docker and must not have a firewall or port-forwarding rule.
 
 ```powershell
 # Ensure active Wi-Fi/Hotspot profile is set to Private
 Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
 
-# Allow Frontend & Backend on Private profile only
+# Allow only the published frontend on Private profiles
 New-NetFirewallRule -DisplayName "IntraSocial Frontend (Private LAN)" -Direction Inbound -Protocol TCP -LocalPort 3000,5173 -Action Allow -Profile Private
-New-NetFirewallRule -DisplayName "IntraSocial Backend (Private LAN)" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private
 ```
 
 ---
@@ -103,13 +102,13 @@ New-NetFirewallRule -DisplayName "IntraSocial Backend (Private LAN)" -Direction 
 
 If your laptop disconnects and reconnects to a hotspot and receives a new IPv4 address:
 - **Local non-Docker server:** Click **Refresh Network** on the **Network & QR** page (`/app/network`). IntraSocial detects the new IPv4 interface and regenerates the QR code automatically.
-- **Docker Compose:** Update `HOST_LAN_IP` in `.env` and run `docker compose up -d backend`.
+- **Docker Compose:** Update `HOST_LAN_IP` and `HOST_LAN_SUBNET` in `.env`, then run `docker compose up -d`. The current QR and strict subnet policy use the updated values.
 
 ---
 
 ## Security & Private Access Control
 
-- **Subnet Allowlisting (`LAN_ONLY_ACCESS=true`):** Backend `PrivateNetworkAccessMiddleware` rejects public IPs (`403 Forbidden`) and only trusts `X-Forwarded-For` from configured `TRUSTED_PROXIES`.
+- **Subnet Allowlisting (`LAN_ONLY_ACCESS=true`, `STRICT_HOTSPOT_SUBNET=true`):** Backend `PrivateNetworkAccessMiddleware` rejects public and off-subnet peers (`403 Forbidden`) and only trusts `X-Forwarded-For` from the fixed Docker frontend subnet.
 - **RBAC & Membership Approval:** Roles include `network_admin`, `approved_member`, `pending_member`, and `blocked_member`. Blocked/removed users have their sessions revoked immediately.
 - **Local File Storage:** Files are stored in the persistent `uploads_data` Docker volume (`/app/uploads`) with filename sanitization, size/MIME limits, and short-lived HMAC-signed download tokens.
 

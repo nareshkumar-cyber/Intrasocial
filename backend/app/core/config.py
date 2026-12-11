@@ -55,6 +55,9 @@ class Settings(BaseSettings):
 
     # LAN, Hotspot & Private Network Security
     host_lan_ip: str = ""
+    # Docker Desktop containers cannot inspect the Windows host adapters. Set
+    # this to the CIDR reported by Get-NetIPAddress when running in Docker.
+    host_lan_subnet: str = ""
     backend_port: int = 8000
     frontend_port: int = 5173
     lan_only_access: bool = True

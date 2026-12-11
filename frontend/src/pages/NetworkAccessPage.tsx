@@ -290,10 +290,7 @@ export function NetworkAccessPage() {
       return null
     }
   })()
-  const isPublicMode = netStatus?.mode === 'public'
-  const connectedAddress = isPublicMode
-    ? netStatus?.client_ip || netStatus?.host_ip || publicHost || null
-    : netStatus?.host_ip || publicHost || netStatus?.client_ip || null
+  const connectedAddress = netStatus?.host_ip || publicHost || netStatus?.client_ip || null
   const lockOn = Boolean(lockStatus?.enabled || netStatus?.network_lock?.enabled)
   const allowedNetworks = lockStatus?.allowed_networks || netStatus?.network_lock?.allowed_networks || []
 
@@ -306,7 +303,7 @@ export function NetworkAccessPage() {
             Network Access &amp; Invite Friends
           </h1>
           <p className="text-sm text-muted-foreground">
-            Share the join link or QR code. Friends join with a username only — no email, password or admin approval.
+            Share the join link or QR code with people already connected to the approved Wi-Fi or hotspot. New devices and members require administrator approval.
           </p>
         </div>
         <Button
@@ -331,15 +328,9 @@ export function NetworkAccessPage() {
             )}
             <div className="min-w-0">
               <p className="text-xs text-muted-foreground">
-                {isPublicMode ? 'Public IP of your network (seen by the server)' : 'Host LAN / Hotspot IP'}
+                Host LAN / Hotspot IP
               </p>
               <p className="text-lg font-bold font-mono truncate">{connectedAddress || 'Not detected'}</p>
-              {isPublicMode && (
-                <p className="text-xs text-muted-foreground leading-snug">
-                  Your ipconfig address (e.g. 10.65.238.160) is private. The cloud server can only see this
-                  public IP, and every device on the same Wi-Fi shares it.
-                </p>
-              )}
             </div>
           </CardContent>
         </Card>
@@ -400,13 +391,12 @@ export function NetworkAccessPage() {
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              When ON, only devices using the public IP seen by the platform can open it. Devices on the same
-              hotspot usually share this public IP; the cloud site cannot see their different private Wi-Fi IPs.
-              Everyone connecting from another public IP is blocked, even if they know the link.
+              When ON, only server-observed addresses inside the approved LAN CIDR can open protected features.
+              It complements device approval; an IP address is never used as permanent device identity.
             </p>
             <div className="grid sm:grid-cols-2 gap-3">
               <div className="rounded-lg bg-muted p-3 min-w-0">
-                <p className="text-xs text-muted-foreground">Current public IP seen by the platform</p>
+                <p className="text-xs text-muted-foreground">Current server-observed client IP</p>
                 <p className="font-mono font-semibold truncate">
                   {lockStatus?.client_ip || netStatus?.client_ip || 'Detecting...'}
                 </p>
@@ -460,9 +450,9 @@ export function NetworkAccessPage() {
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              Click “Lock to my current IP” while this laptop is connected to the hotspot. This allows the
-              hotspot's public IP, not the laptop's private Wi-Fi address. If the public IP changes, use the
-              recovery admin account to unlock and lock again.
+              Click “Lock to my current IP” while this laptop is connected to the hotspot. This adds the
+              server-observed LAN address/network. If the hotspot network changes, refresh the host network and
+              update the lock from the administrator device.
             </p>
           </CardContent>
         </Card>

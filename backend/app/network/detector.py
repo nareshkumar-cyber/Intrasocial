@@ -3,7 +3,7 @@ import socket
 import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from app.core.config import get_settings
 
@@ -76,35 +76,15 @@ def check_tcp_port(host: str, port: int, timeout: float = 0.4) -> bool:
 def resolve_public_origin(request: Any) -> Optional[str]:
     """Resolve the public frontend origin for the QR / join link.
 
-    Priority: configured PUBLIC_APP_URL, then the browser Origin header, then
-    forwarded host headers. Loopback origins are ignored so a local admin still
-    gets the real hotspot IP instead of localhost.
+    Only an explicitly configured URL is accepted. Request Host, Origin and
+    forwarded headers are attacker-controlled unless separately validated and
+    must never decide where a LAN invitation QR points.
     """
     settings = get_settings()
     configured = settings.public_app_url.strip()
     if configured:
         return configured.rstrip("/")
 
-    def _clean(value: Optional[str]) -> Optional[str]:
-        if not value:
-            return None
-        value = value.split(",")[0].strip()
-        try:
-            host = urlsplit(value).hostname
-        except ValueError:
-            return None
-        if not host or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
-            return None
-        return value.rstrip("/")
-
-    origin = _clean(request.headers.get("origin"))
-    if origin:
-        return origin
-
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
-    if host:
-        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-        return _clean(f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}")
     return None
 
 
@@ -173,7 +153,12 @@ class NetworkDetector:
             frontend_url = f"http://{host_ip}:{frontend_port}"
             backend_url = f"http://{host_ip}:{backend_port}"
             ws_url = f"ws://{host_ip}:{backend_port}/api/v1"
-            approved_subnet = str(ipaddress.ip_network(f"{host_ip}/24", strict=False))
+            try:
+                configured_subnet = ipaddress.ip_network(settings.host_lan_subnet, strict=False)
+                approved_subnet = str(configured_subnet) if ipaddress.ip_address(host_ip) in configured_subnet else None
+            except ValueError:
+                approved_subnet = None
+            approved_subnet = approved_subnet or str(ipaddress.ip_network(f"{host_ip}/24", strict=False))
             network_status = "connected" if backend_reachable else "limited"
             qr_ready = True
             mode = "lan"

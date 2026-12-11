@@ -56,12 +56,14 @@ services:
     environment:
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       LOCAL_UPLOAD_DIR: /app/uploads
+      # The frontend is the only trusted reverse proxy. Its subnet is fixed
+      # below so client-supplied X-Forwarded-For is never accepted directly.
       TRUST_PROXY_HEADERS: "true"
+      TRUSTED_PROXIES: "172.28.0.0/24"
       FRONTEND_PORT: ${FRONTEND_PORT:-3000}
       BACKEND_PORT: ${BACKEND_PORT:-8000}
       HOST_LAN_IP: ${HOST_LAN_IP:-}
-    ports:
-      - "0.0.0.0:${BACKEND_PORT:-8000}:8000"
+      HOST_LAN_SUBNET: ${HOST_LAN_SUBNET:-}
     volumes:
       - uploads_data:/app/uploads
     depends_on:
@@ -120,3 +122,6 @@ volumes:
 networks:
   internal:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
